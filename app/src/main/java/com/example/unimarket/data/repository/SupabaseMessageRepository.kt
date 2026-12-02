@@ -129,7 +129,13 @@ class SupabaseMessageRepository(
         } catch (e: java.io.IOException) {
             return@withContext SendMessageResult.Error(ChatErrors.UNCONFIRMED)
         } catch (e: retrofit2.HttpException) {
-            val reason = if (e.code() >= 500 || e.code() == 408) ChatErrors.UNCONFIRMED else ChatErrors.SEND_FAILED
+            val reason = when {
+                e.code() == 401 -> ChatErrors.AUTH_REQUIRED
+                e.code() == 403 -> ChatErrors.CHAT_ACCESS_DENIED
+                e.code() >= 500 || e.code() == 408 -> ChatErrors.UNCONFIRMED
+                else -> ChatErrors.SEND_FAILED
+            }
+            android.util.Log.e("SupabaseMessage", "Ditolak Supabase saat mengirim pesan (HTTP ${e.code()})", e)
             return@withContext SendMessageResult.Error(reason)
         }
         if (saved?.id == null) return@withContext SendMessageResult.Error(ChatErrors.UNCONFIRMED)

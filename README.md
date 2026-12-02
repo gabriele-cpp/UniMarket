@@ -7,7 +7,7 @@ Aplikasi Android marketplace barang bekas antarmahasiswa. Dibangun dengan Kotlin
 
 ### Pesan dan katalog realtime
 
-Ketika aplikasi terbuka, pesan baru dan perubahan katalog disinkronkan melalui Supabase Realtime. Jalankan [supabase/enable_realtime.sql](supabase/enable_realtime.sql) sekali melalui Supabase Dashboard → SQL Editor agar tabel `messages` dan `products` masuk publication `supabase_realtime`. Pastikan kebijakan RLS membatasi pesan pada buyer/sender terkait dan mengizinkan katalog sesuai kebutuhan aplikasi.
+Saat aplikasi terbuka, pesan baru dan perubahan katalog disinkronkan melalui Supabase Realtime. Jalankan [supabase/enable_realtime.sql](supabase/enable_realtime.sql) melalui Supabase Dashboard → SQL Editor untuk menyiapkan kebijakan RLS chat dan menambahkan tabel `messages` serta `products` ke publication `supabase_realtime`. Pesan dapat dibaca oleh pembeli, pengirim, atau pemilik barang. Hanya pengguna yang login sebagai pembeli atau pemilik barang yang dapat mengirim pesan.
 
 ## Pembayaran (Midtrans Sandbox)
 

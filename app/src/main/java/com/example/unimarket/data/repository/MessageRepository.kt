@@ -40,6 +40,8 @@ sealed class SendMessageResult {
 
 object ChatErrors {
     const val SEND_FAILED = "Server menolak pesan. Coba kirim lagi."
+    const val AUTH_REQUIRED = "Sesi Supabase tidak valid. Keluar lalu masuk lagi di perangkat ini."
+    const val CHAT_ACCESS_DENIED = "Supabase menolak akses chat. Jalankan supabase/enable_realtime.sql di SQL Editor."
     const val UNCONFIRMED = "Pengiriman belum terkonfirmasi. Periksa percakapan sebelum mengirim ulang."
     const val EMPTY = "Pesan tidak boleh kosong"
     const val TOO_LONG = "Pesan terlalu panjang (maksimal 1000 karakter)"
