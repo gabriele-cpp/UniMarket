@@ -36,7 +36,9 @@ interface SupabaseApi {
 
     @GET("rest/v1/products?order=id.desc")
     suspend fun getProducts(
-        @Query("category") categoryFilter: String? = null
+        @Query("category") categoryFilter: String? = null,
+        @Query("id") beforeId: String? = null,
+        @Query("limit") limit: Int = 500
     ): List<SupabaseProductDto>
 
     @GET("rest/v1/products?order=id.desc")
@@ -58,14 +60,17 @@ interface SupabaseApi {
     @PATCH("rest/v1/products")
     suspend fun updateProduct(
         @Query("id") idFilter: String,
-        @Body body: Map<String, @JvmSuppressWildcards Any>,
-        @Header("Prefer") prefer: String = "return=representation"
+        @Body body: RequestBody,
+        @Header("Prefer") prefer: String = "return=representation",
+        @Query("seller_id") sellerFilter: String? = null
     ): List<SupabaseProductDto>
 
     @DELETE("rest/v1/products")
     suspend fun deleteProduct(
-        @Query("id") idFilter: String
-    )
+        @Query("id") idFilter: String,
+        @Query("seller_id") sellerFilter: String,
+        @Header("Prefer") prefer: String = "return=representation"
+    ): List<SupabaseProductDto>
 
     @POST("storage/v1/object/product-images/{path}")
     suspend fun uploadImage(
@@ -74,10 +79,12 @@ interface SupabaseApi {
         @Header("x-upsert") upsert: String = "true"
     ): SupabaseStorageUploadResponse
 
-    @GET("rest/v1/messages?order=created_at.asc")
+    @GET("rest/v1/messages?order=id.asc")
     suspend fun getMessages(
         @Query("product_id") productIdFilter: String? = null,
-        @Query("or") participantFilter: String? = null
+        @Query("or") participantFilter: String? = null,
+        @Query("offset") offset: Int = 0,
+        @Query("limit") limit: Int = 100
     ): List<SupabaseMessageDto>
 
     @POST("rest/v1/messages")
@@ -87,48 +94,55 @@ interface SupabaseApi {
     ): List<SupabaseMessageDto>
 
     companion object {
+        internal fun sessionInterceptor(apiKey: String, sessions: SupabaseSessionTokens) = Interceptor { chain ->
+            val request = chain.request()
+            val authRequest = request.url.encodedPath.startsWith("/auth/v1/")
+            val userToken = if (authRequest) null else sessions.accessToken()
+            if (!authRequest && userToken == null && request.method !in listOf("GET", "HEAD")) {
+                throw java.io.IOException("Masuk kembali untuk menyimpan perubahan ke Supabase")
+            }
+            val currentToken = userToken ?: apiKey
+            val newRequest = request.newBuilder()
+                .header("apikey", apiKey)
+                .apply {
+                    if (request.header("Authorization") == null) {
+                        header("Authorization", "Bearer $currentToken")
+                    }
+                }
+                .build()
+
+            val response = chain.proceed(newRequest)
+
+            if (response.code == 401 && userToken != null) {
+                val fresh = try {
+                    sessions.renew(userToken)
+                } catch (e: Exception) {
+                    response.close()
+                    throw e
+                }
+                if (fresh != null) {
+                    response.close()
+                    return@Interceptor chain.proceed(newRequest.newBuilder()
+                        .header("Authorization", "Bearer $fresh").build())
+                }
+            }
+
+            response
+        }
+
         fun create(
             baseUrl: String,
             apiKey: String,
-            tokenProvider: () -> String?
+            sessions: SupabaseSessionTokens
         ): SupabaseApi {
             val formattedUrl = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
-
-            val authInterceptor = Interceptor { chain ->
-                val request = chain.request()
-                val userToken = tokenProvider()
-                val currentToken = if (!userToken.isNullOrBlank()) userToken else apiKey
-                val newRequest = request.newBuilder()
-                    .header("apikey", apiKey)
-                    .apply {
-                        if (request.header("Authorization") == null) {
-                            header("Authorization", "Bearer $currentToken")
-                        }
-                    }
-                    .build()
-
-                val response = chain.proceed(newRequest)
-
-                // Jika token JWT user telah kedaluwarsa (HTTP 401) pada REST request,
-                // ulangi otomatis dengan apiKey (anon/publishable key) agar pembacaan katalog tidak terblokir
-                if (response.code == 401 && !userToken.isNullOrBlank() && !request.url.encodedPath.contains("auth/v1/")) {
-                    response.close()
-                    val retryRequest = request.newBuilder()
-                        .header("apikey", apiKey)
-                        .header("Authorization", "Bearer $apiKey")
-                        .build()
-                    return@Interceptor chain.proceed(retryRequest)
-                }
-
-                response
-            }
 
             val client = OkHttpClient.Builder()
                 .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS)
-                .addInterceptor(authInterceptor)
+                .addInterceptor(sessionInterceptor(apiKey, sessions))
                 .build()
 
             return Retrofit.Builder()

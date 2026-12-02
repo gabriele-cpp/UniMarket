@@ -1,12 +1,23 @@
 package com.example.unimarket.data.repository
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import android.content.ContextWrapper
+import com.example.unimarket.data.local.MessageEntity
+import com.example.unimarket.data.local.OrderEntity
 import com.example.unimarket.data.local.UniMarketDatabase
+import com.example.unimarket.data.local.UserPreferences
+import com.example.unimarket.data.remote.SupabaseApi
+import com.example.unimarket.data.remote.SupabaseProductDto
+import com.example.unimarket.data.remote.SupabaseRealtime
+import com.example.unimarket.data.remote.SupabaseSessionTokens
+import com.google.gson.JsonParser
 import com.example.unimarket.data.model.ProductInput
 import com.example.unimarket.data.model.ProductSort
 import com.example.unimarket.data.model.ProductStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import okhttp3.RequestBody
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -56,6 +67,59 @@ class OfflineProductRepositoryTest {
         assertEquals("Elektronik", product.categoryName)
         assertEquals(2, product.stock)
         assertEquals(ProductStatus.TERSEDIA, product.status)
+    }
+
+    @Test
+    fun editAndRefresh_preserveChatOrdersNegotiationAndSellerIdentity() = runTest {
+        val id = db.insertProduct(seed.sellerId, "Kalkulator")
+        val preferences = UserPreferences(object : ContextWrapper(targetContext) {
+            override fun getSharedPreferences(name: String, mode: Int) =
+                baseContext.getSharedPreferences("product_test_$name", mode)
+        })
+        preferences.saveAuthenticatedSession(seed.sellerId, "seller-a", "test-access", "test-refresh")
+        db.messageDao().insert(MessageEntity(productId = id, buyerId = seed.buyerId, senderId = seed.buyerId, text = "Halo"))
+        db.orderDao().insert(OrderEntity(productId = id, buyerId = seed.buyerId, orderId = "order-test", amount = 50000))
+        val ownListing = SupabaseProductDto(
+            id = id.toLong(), seller_id = "seller-a", title = "Awal", price = "Rp50000", category = "Buku",
+            condition = "Baik", seller = "Sari Penjual", description = "", status = "NEGOSIASI", stock = 2,
+            image_uri = "https://example.test/old.jpg"
+        )
+        var remote = ownListing
+        val other = ownListing.copy(id = id.toLong() + 1, seller_id = "seller-b")
+        val endpoint = "http://127.0.0.1:1/"
+        val tokens = SupabaseSessionTokens(preferences, endpoint, "test")
+        val api = object : SupabaseApi by SupabaseApi.create(endpoint, "test", tokens) {
+            override suspend fun getProducts(categoryFilter: String?, beforeId: String?, limit: Int): List<SupabaseProductDto> =
+                listOf(other, remote).filter { (it.id ?: 0) < (beforeId?.removePrefix("lt.")?.toLong() ?: Long.MAX_VALUE) }.take(1)
+
+            override suspend fun updateProduct(idFilter: String, body: RequestBody, prefer: String, sellerFilter: String?): List<SupabaseProductDto> {
+                assertEquals("eq.$id", idFilter)
+                assertEquals("eq.seller-a", sellerFilter)
+                val payload = JsonParser.parseString(Buffer().also { body.writeTo(it) }.readUtf8()).asJsonObject
+                assertTrue(payload.get("image_uri").isJsonNull)
+                remote = remote.copy(title = payload.get("title").asString, price = payload.get("price").asString, image_uri = null)
+                return listOf(remote)
+            }
+        }
+        val online = SupabaseProductRepository(
+            api, SupabaseRealtime(endpoint, "test"), db.productDao(), db.categoryDao(), db.userDao(),
+            images, targetContext, endpoint, backgroundScope, preferences
+        )
+        try {
+            online.refresh()
+            assertEquals(OwnershipResult.NOT_OWNER, online.updateProduct(id + 1, input()))
+            assertEquals(OwnershipResult.SUCCESS, online.updateProduct(id, input(title = "Judul baru")))
+            online.refresh()
+            val product = online.getProductById(id)!!
+            assertEquals("Judul baru", product.title)
+            assertEquals(ProductStatus.NEGOSIASI, product.status)
+            assertEquals(150_000L, product.price)
+            assertNull(product.imageUri)
+            assertEquals("Halo", db.messageDao().getMessages(id, seed.buyerId).first().single().text)
+            assertNotNull(db.orderDao().getByOrderId("order-test"))
+        } finally {
+            preferences.clearSession()
+        }
     }
 
     @Test

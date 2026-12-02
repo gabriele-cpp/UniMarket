@@ -99,17 +99,14 @@ class PaymentViewModel @Inject constructor(
         _uiState.update { it.copy(isChecking = true) }
         viewModelScope.launch {
             val result = try {
-                paymentRepository.refreshStatus(orderId)
+                val first = paymentRepository.refreshStatus(orderId)
+                if (first is PaymentResult.Success && first.data.status == OrderStatus.PENDING) {
+                    kotlinx.coroutines.delay(1500)
+                    paymentRepository.refreshStatus(orderId)
+                } else first
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
                 PaymentResult.Error(PaymentErrors.UNKNOWN, e)
-            }
-            if (result is PaymentResult.Success && result.data.status == OrderStatus.PENDING) {
-                // Beri jeda 1.5 detik lalu coba refresh sekali lagi secara otomatis jika Midtrans sandbox masih memproses settlement
-                kotlinx.coroutines.delay(1500)
-                try {
-                    paymentRepository.refreshStatus(orderId)
-                } catch (_: Exception) {}
             }
             // Status baru sampai ke UI lewat observeOrder; di sini cukup urus pesan error.
             _uiState.update {

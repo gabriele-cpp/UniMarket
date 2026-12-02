@@ -8,7 +8,7 @@ name: Android Tests
 
 on:
   push:
-    branches: [ main, pertemuan-13 ]
+    branches: [ main, pertemuan-13, Alpha-3 ]
   pull_request:
     branches: [ main ]
 
@@ -38,7 +38,7 @@ jobs:
       # jadi langkah "Create local.properties" dari template dihapus.
 
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: ./gradlew testDebugUnitTest assembleDebugAndroidTest --stacktrace
 
       # Laporan HTML diunggah juga saat GAGAL, agar penyebabnya bisa dibaca
       - name: Upload test report

@@ -8,7 +8,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,7 +34,13 @@ fun ChatListScreen(
     onConversationClick: (productId: Int, buyerId: Long) -> Unit,
     viewModel: ChatListViewModel = hiltViewModel()
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val userId = uiState.currentUserId
+    val latest = uiState.conversations.firstOrNull()?.lastTimestamp
+    LifecycleResumeEffect(userId, latest) {
+        if (userId != null && latest != null) viewModel.markVisibleAsRead(userId, latest)
+        onPauseOrDispose { }
+    }
 
     Scaffold(
         topBar = { UniMarketTopBar(title = "Pesan", onBack = onBack) }

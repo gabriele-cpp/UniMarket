@@ -12,6 +12,7 @@ import com.example.unimarket.data.local.UserDao
 import com.example.unimarket.data.local.UserPreferences
 import com.example.unimarket.data.remote.PaymentApi
 import com.example.unimarket.data.remote.SupabaseApi
+import com.example.unimarket.data.remote.SupabaseSessionTokens
 import com.example.unimarket.data.remote.SupabaseRealtime
 import com.example.unimarket.data.repository.CategoryRepository
 import com.example.unimarket.data.repository.DefaultSessionRepository
@@ -69,17 +70,25 @@ object DataModule {
 
     @Provides
     @Singleton
-    fun provideSupabaseApi(userPreferences: UserPreferences): SupabaseApi =
+    fun provideSupabaseSessionTokens(userPreferences: UserPreferences): SupabaseSessionTokens =
+        SupabaseSessionTokens(userPreferences, BuildConfig.SUPABASE_URL, BuildConfig.SUPABASE_KEY)
+
+    @Provides
+    @Singleton
+    fun provideSupabaseApi(sessions: SupabaseSessionTokens): SupabaseApi =
         SupabaseApi.create(
             baseUrl = BuildConfig.SUPABASE_URL,
             apiKey = BuildConfig.SUPABASE_KEY,
-            tokenProvider = { userPreferences.getAccessToken() }
+            sessions = sessions
         )
 
     @Provides
     @Singleton
-    fun provideSupabaseRealtime(): SupabaseRealtime =
-        SupabaseRealtime(baseUrl = BuildConfig.SUPABASE_URL, apiKey = BuildConfig.SUPABASE_KEY)
+    fun provideSupabaseRealtime(sessions: SupabaseSessionTokens): SupabaseRealtime =
+        SupabaseRealtime(
+            baseUrl = BuildConfig.SUPABASE_URL, apiKey = BuildConfig.SUPABASE_KEY,
+            accessToken = sessions::accessToken
+        )
 
     /** Alamat payment-server dari local.properties (PAYMENT_BASE_URL), lihat app/build.gradle.kts. */
     @Provides

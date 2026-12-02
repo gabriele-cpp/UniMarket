@@ -38,6 +38,18 @@ class OfflineMessageRepositoryTest {
     private suspend fun messages() = repository.getMessages(productId, seed.buyerId).first()
 
     @Test
+    fun markingSellerInboxRead_leavesBuyerBadgeUnread() = runTest {
+        val dao = db.messageDao()
+        dao.insert(MessageEntity(productId = productId, buyerId = seed.buyerId,
+            senderId = seed.buyerId, text = "Halo", timestamp = 10))
+        dao.insert(MessageEntity(productId = productId, buyerId = seed.buyerId,
+            senderId = seed.sellerId, text = "Halo juga", timestamp = 20))
+        repository.markMessagesAsRead(seed.sellerId, 20)
+        assertEquals(0, repository.observeUnreadCount(seed.sellerId).first())
+        assertEquals(1, repository.observeUnreadCount(seed.buyerId).first())
+    }
+
+    @Test
     fun buyerAndSeller_canChat_andMessagesAreOrdered() = runTest {
         assertEquals(SendMessageResult.Success, repository.sendMessage(productId, seed.buyerId, seed.buyerId, "Masih ada?"))
         assertEquals(SendMessageResult.Success, repository.sendMessage(productId, seed.buyerId, seed.sellerId, "Masih, kak"))

@@ -39,34 +39,15 @@ class SupabaseUserRepository(
                 )
             )
 
-            val supabaseUser = response.user
-                ?: return AuthResult.Error(AuthErrors.UNKNOWN)
-
-            response.access_token?.let { userPreferences.setAccessToken(it) }
-            supabaseUser.id?.let { userPreferences.setUserUuid(it) }
-
-            // Sinkronkan ke Room agar relasi foreign key lokal tetap utuh
-            val existingLocalUser = userDao.getUserByEmail(trimmedEmail)
-            val localUser = if (existingLocalUser != null) {
-                val updated = existingLocalUser.copy(
-                    name = trimmedName,
-                    phone = phone,
-                    passwordHash = PasswordHasher.hash(password)
-                )
-                userDao.updateUser(updated)
-                updated
-            } else {
-                val newUser = UserEntity(
-                    name = trimmedName,
-                    email = trimmedEmail,
-                    passwordHash = PasswordHasher.hash(password),
-                    phone = phone
-                )
-                val newId = userDao.upsertUser(newUser)
-                newUser.copy(id = newId)
+            if (response.access_token.isNullOrBlank()) {
+                return AuthResult.Error("Periksa email untuk konfirmasi pendaftaran, lalu masuk.")
             }
+            val supabaseUser = response.user ?: return AuthResult.Error(AuthErrors.UNKNOWN)
+            val localUser = userDao.saveLoginUser(UserEntity(
+                name = trimmedName, email = trimmedEmail, passwordHash = PasswordHasher.hash(password), phone = phone
+            ))
 
-            userPreferences.setLoggedInUserId(localUser.id)
+            userPreferences.saveAuthenticatedSession(localUser.id, supabaseUser.id, response.access_token, response.refresh_token)
             AuthResult.Success(localUser)
 
         } catch (e: HttpException) {
@@ -99,36 +80,17 @@ class SupabaseUserRepository(
 
             val supabaseUser = response.user
                 ?: return AuthResult.Error(AuthErrors.INVALID_CREDENTIALS)
-
-            response.access_token?.let { userPreferences.setAccessToken(it) }
-            supabaseUser.id?.let { userPreferences.setUserUuid(it) }
+            if (response.access_token.isNullOrBlank()) return AuthResult.Error(AuthErrors.INVALID_CREDENTIALS)
 
             // Ambil detail profil dari Supabase atau metadata
             val profileName = supabaseUser.fullName ?: "Pengguna UniMarket"
             val profilePhone = supabaseUser.phone ?: ""
 
-            // Sinkronkan atau buat data user lokal di Room
-            val existing = userDao.getUserByEmail(trimmedEmail)
-            val localUser = if (existing != null) {
-                val updated = existing.copy(
-                    name = profileName,
-                    phone = if (profilePhone.isNotEmpty()) profilePhone else existing.phone,
-                    passwordHash = if (existing.passwordHash.isNotEmpty()) existing.passwordHash else PasswordHasher.hash(password)
-                )
-                userDao.updateUser(updated)
-                updated
-            } else {
-                val newUser = UserEntity(
-                    name = profileName,
-                    email = trimmedEmail,
-                    passwordHash = PasswordHasher.hash(password),
-                    phone = profilePhone
-                )
-                val newId = userDao.upsertUser(newUser)
-                newUser.copy(id = newId)
-            }
+            val localUser = userDao.saveLoginUser(UserEntity(
+                name = profileName, email = trimmedEmail, passwordHash = PasswordHasher.hash(password), phone = profilePhone
+            ))
 
-            userPreferences.setLoggedInUserId(localUser.id)
+            userPreferences.saveAuthenticatedSession(localUser.id, supabaseUser.id, response.access_token, response.refresh_token)
             AuthResult.Success(localUser)
 
         } catch (e: HttpException) {
@@ -141,7 +103,9 @@ class SupabaseUserRepository(
             // Mode offline: jika koneksi internet mati, coba login lokal jika ada cache
             val localUser = userDao.getUserByEmail(trimmedEmail)
             if (localUser != null && PasswordHasher.verify(password, localUser.passwordHash)) {
-                userPreferences.setLoggedInUserId(localUser.id)
+                if (userPreferences.getLoggedInUserId() != localUser.id) {
+                    userPreferences.saveAuthenticatedSession(localUser.id, null, null, null)
+                }
                 AuthResult.Success(localUser)
             } else {
                 AuthResult.Error("Tidak dapat terhubung ke server dan tidak ada sesi offline yang valid.")

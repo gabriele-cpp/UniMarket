@@ -6,7 +6,6 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import com.example.unimarket.data.model.OrderStatus
-import com.example.unimarket.data.model.ProductStatus
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -38,23 +37,24 @@ abstract class OrderDao {
     @Query("UPDATE orders SET redirectUrl = :redirectUrl WHERE orderId = :orderId")
     abstract suspend fun updateRedirectUrl(orderId: String, redirectUrl: String): Int
 
-    @Query("UPDATE orders SET status = :status WHERE orderId = :orderId")
-    abstract suspend fun updateStatus(orderId: String, status: OrderStatus): Int
+    @Query("UPDATE orders SET status = :status WHERE orderId = :orderId AND status = 'PENDING'")
+    abstract suspend fun finishPendingOrder(orderId: String, status: OrderStatus): Int
 
     @Query("DELETE FROM orders WHERE orderId = :orderId")
     abstract suspend fun deleteByOrderId(orderId: String): Int
 
-    /**
-     * Ubah status barang tanpa cek pemilik. Hanya dipakai [markPaid]: yang menandai
-     * barang terjual adalah pembayaran pembeli, bukan aksi penjual.
-     */
-    @Query("UPDATE products SET status = :status WHERE id = :productId")
-    protected abstract suspend fun setProductStatus(productId: Int, status: ProductStatus): Int
+    @Query("""
+        UPDATE products SET stock = MAX(0, stock - :quantity),
+            status = CASE WHEN stock <= :quantity THEN 'TERJUAL' ELSE status END
+        WHERE id = :productId
+    """)
+    protected abstract suspend fun deductStock(productId: Int, quantity: Int)
 
-    /** Pesanan lunas dan barangnya otomatis TERJUAL, dalam satu transaksi. */
+    /** Hanya transisi PENDING ke PAID yang mengurangi stok, termasuk saat dua refresh bersamaan. */
     @Transaction
-    open suspend fun markPaid(orderId: String, productId: Int) {
-        updateStatus(orderId, OrderStatus.PAID)
-        setProductStatus(productId, ProductStatus.TERJUAL)
+    open suspend fun markPaid(order: OrderEntity): Boolean {
+        if (finishPendingOrder(order.orderId, OrderStatus.PAID) == 0) return false
+        deductStock(order.productId, order.quantity)
+        return true
     }
 }

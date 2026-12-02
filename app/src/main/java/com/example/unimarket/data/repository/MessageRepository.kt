@@ -16,20 +16,15 @@ interface MessageRepository {
 
     fun observeUnreadCount(userId: Long): Flow<Int>
 
-    fun markMessagesAsRead()
+    fun markMessagesAsRead(userId: Long, throughTimestamp: Long)
 
     suspend fun syncInbox() = Unit
 
     /** Realtime inbox listener, active while the app is in foreground. */
     fun realtimeInboxUpdates(): Flow<Unit> = emptyFlow()
 
-    /**
-     * Mendengarkan pesan baru untuk barang [productId] secara realtime dan menyimpannya ke
-     * database lokal (UI ikut ter-update lewat [getMessages]). Hanya aktif selama Flow
-     * dikumpulkan, jadi koneksi cukup dibuka saat layar chat terlihat.
-     * Implementasi lokal tidak punya server, jadi bawaannya tidak melakukan apa-apa.
-     */
-    fun realtimeUpdates(productId: Int): Flow<Unit> = emptyFlow()
+    /** Suppress incoming notifications for this conversation until the screen leaves STARTED. */
+    suspend fun whileConversationVisible(productId: Int, buyerId: Long) = Unit
 
     /**
      * Mengirim pesan. Hanya pembeli percakapan atau penjual barang yang boleh mengirim,
@@ -44,6 +39,8 @@ sealed class SendMessageResult {
 }
 
 object ChatErrors {
+    const val SEND_FAILED = "Server menolak pesan. Coba kirim lagi."
+    const val UNCONFIRMED = "Pengiriman belum terkonfirmasi. Periksa percakapan sebelum mengirim ulang."
     const val EMPTY = "Pesan tidak boleh kosong"
     const val TOO_LONG = "Pesan terlalu panjang (maksimal 1000 karakter)"
     const val PRODUCT_NOT_FOUND = "Barang tidak ditemukan"

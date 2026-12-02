@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import com.example.unimarket.ui.util.ErrorMessages
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -31,21 +31,16 @@ class ChatListViewModel @Inject constructor(
     sessionRepository: SessionRepository
 ) : ViewModel() {
 
-    init {
-        // Tandai semua pesan sebagai terbaca ketika user membuka daftar chat
-        messageRepository.markMessagesAsRead()
+    fun markVisibleAsRead(userId: Long, throughTimestamp: Long) {
+        messageRepository.markMessagesAsRead(userId, throughTimestamp)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val conversationsFlow = sessionRepository.currentUserId.flatMapLatest { userId ->
-        if (userId == null) flowOf(emptyList()) else messageRepository.getConversations(userId)
-    }
-
-    val uiState: StateFlow<ChatListUiState> = combine(
-        conversationsFlow,
-        sessionRepository.currentUserId
-    ) { conversations, userId ->
-        ChatListUiState(conversations = conversations, currentUserId = userId, isLoading = false)
+    val uiState: StateFlow<ChatListUiState> = sessionRepository.currentUserId.flatMapLatest { userId ->
+        if (userId == null) flowOf(ChatListUiState(isLoading = false))
+        else messageRepository.getConversations(userId).map { conversations ->
+            ChatListUiState(conversations = conversations, currentUserId = userId, isLoading = false)
+        }
     }.catch { e ->
         ErrorMessages.log(e)
         emit(ChatListUiState(isLoading = false, errorMessage = ErrorMessages.LOAD_FAILED))

@@ -151,7 +151,7 @@ class PostViewModelTest {
     // ── GAGAL ────────────────────────────────────────────────────────────────
     @Test
     fun `penyimpanan gagal menampilkan pesan dan form tetap terisi`() = runTest {
-        val repo = FakeProductRepository().apply { writeError = IllegalStateException("disk penuh") }
+        val repo = FakeProductRepository().apply { writeError = IOException("jaringan terputus") }
         val vm = viewModel(products = repo)
         vm.fillValidForm()
 
@@ -167,7 +167,9 @@ class PostViewModelTest {
 
     @Test
     fun `foto gagal disalin menampilkan pesan foto`() = runTest {
-        val repo = FakeProductRepository().apply { writeError = IOException("foto rusak") }
+        val repo = FakeProductRepository().apply {
+            writeError = com.example.unimarket.data.local.ImageReadException(IOException("foto rusak"))
+        }
         val vm = viewModel(products = repo)
         vm.fillValidForm()
 

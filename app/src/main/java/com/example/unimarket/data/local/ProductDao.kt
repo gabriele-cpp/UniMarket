@@ -7,11 +7,17 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.Upsert
 import com.example.unimarket.data.model.ProductStatus
 import kotlinx.coroutines.flow.Flow
 
+data class InboxProduct(val id: Int, val sellerId: Long)
+
 @Dao
 interface ProductDao {
+    @Query("SELECT id, sellerId FROM products ORDER BY id")
+    fun observeInboxProducts(): Flow<List<InboxProduct>>
+
     /**
      * Barang untuk katalog publik (Home). Barang dengan status [excludedStatus] (TERJUAL) tidak ikut.
      * categoryId null = semua kategori.
@@ -82,20 +88,39 @@ interface ProductDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertProduct(product: ProductEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertProduct(product: ProductEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertAll(products: List<ProductEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertAll(products: List<ProductEntity>)
 
-    @Query("DELETE FROM products WHERE id NOT IN (:remoteIds)")
-    suspend fun deleteProductsMissingFromRemote(remoteIds: List<Int>)
+    @Query("SELECT * FROM products")
+    suspend fun getProductEntities(): List<ProductEntity>
 
-    @Query("DELETE FROM products")
-    suspend fun deleteAllProducts()
+    @Query("DELETE FROM products WHERE id IN (:ids)")
+    suspend fun deleteProductsByIds(ids: List<Int>)
+
+    /** Only call after every page has loaded. Upsert retains foreign keys to chat and orders. */
+    @Transaction
+    suspend fun applyCatalogSnapshot(products: List<ProductEntity>, currentSellerId: Long?): List<String> {
+        val previous = getProductEntities().associateBy { it.id }.toMutableMap()
+        val changed = mutableListOf<ProductEntity>()
+        val sold = mutableListOf<String>()
+        for (product in products) {
+            val old = previous.remove(product.id)
+            if (old == product) continue
+            changed += product
+            if (old != null && product.sellerId == currentSellerId &&
+                (product.stock < old.stock || (old.status == ProductStatus.TERSEDIA && product.status == ProductStatus.TERJUAL))
+            ) sold += product.title
+        }
+        if (changed.isNotEmpty()) upsertAll(changed)
+        for (ids in previous.keys.chunked(500)) deleteProductsByIds(ids)
+        return sold
+    }
 
     @Update
     suspend fun updateProduct(product: ProductEntity)

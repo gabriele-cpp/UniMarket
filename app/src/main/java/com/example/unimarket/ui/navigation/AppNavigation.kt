@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -36,7 +37,9 @@ import com.example.unimarket.ui.search.SearchScreen
 
 @Composable
 fun AppNavigation(
-    sessionViewModel: SessionViewModel = hiltViewModel()
+    sessionViewModel: SessionViewModel = hiltViewModel(),
+    notificationRoute: String? = null,
+    onNotificationHandled: () -> Unit = {}
 ) {
     val startDestination by sessionViewModel.startDestination.collectAsState()
 
@@ -232,6 +235,14 @@ fun AppNavigation(
                 onBack = { navController.popBackStack() },
                 onSignedOut = { navController.navigateClearingBackStack(Routes.LOGIN) }
             )
+        }
+    }
+    LaunchedEffect(notificationRoute) {
+        if (notificationRoute != null) {
+            if (navController.currentDestination?.route !in listOf(Routes.LOGIN, Routes.REGISTER)) {
+                navController.navigate(notificationRoute) { launchSingleTop = true }
+            }
+            onNotificationHandled()
         }
     }
 }

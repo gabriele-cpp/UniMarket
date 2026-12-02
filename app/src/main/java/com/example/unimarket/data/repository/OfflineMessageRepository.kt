@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 class OfflineMessageRepository(
     private val messageDao: MessageDao,
@@ -18,9 +19,7 @@ class OfflineMessageRepository(
     private val userPreferences: UserPreferences? = null
 ) : MessageRepository {
 
-    private val lastReadTimestampFlow = MutableStateFlow(
-        userPreferences?.getLastReadChatTimestamp() ?: 0L
-    )
+    private val readTimestamps = MutableStateFlow(emptyMap<Long, Long>())
 
     override fun getMessages(productId: Int, buyerId: Long): Flow<List<Message>> =
         messageDao.getMessages(productId, buyerId).map { list -> list.map { it.toMessage() } }
@@ -30,14 +29,16 @@ class OfflineMessageRepository(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeUnreadCount(userId: Long): Flow<Int> =
-        lastReadTimestampFlow.flatMapLatest { ts ->
-            messageDao.observeUnreadCount(userId, ts)
-        }
+        readTimestamps.map { it[userId] ?: userPreferences?.getLastReadChatTimestamp(userId) ?: 0L }
+            .distinctUntilChanged()
+            .flatMapLatest { timestamp -> messageDao.observeUnreadCount(userId, timestamp) }
 
-    override fun markMessagesAsRead() {
-        val now = System.currentTimeMillis()
-        userPreferences?.setLastReadChatTimestamp(now)
-        lastReadTimestampFlow.value = now
+    @Synchronized
+    override fun markMessagesAsRead(userId: Long, throughTimestamp: Long) {
+        val previous = readTimestamps.value[userId] ?: userPreferences?.getLastReadChatTimestamp(userId) ?: 0L
+        if (throughTimestamp <= previous) return
+        userPreferences?.setLastReadChatTimestamp(userId, throughTimestamp)
+        readTimestamps.value += userId to throughTimestamp
     }
 
     override suspend fun sendMessage(
@@ -45,37 +46,22 @@ class OfflineMessageRepository(
         buyerId: Long,
         senderId: Long,
         text: String
-    ): SendMessageResult = when (val result = insertLocalMessage(productId, buyerId, senderId, text)) {
-        is LocalInsertResult.Saved -> SendMessageResult.Success
-        is LocalInsertResult.Rejected -> SendMessageResult.Error(result.message)
-    }
-
-    /** Validasi lalu simpan pesan di Room. Mengembalikan id baris lokal jika berhasil. */
-    suspend fun insertLocalMessage(
-        productId: Int,
-        buyerId: Long,
-        senderId: Long,
-        text: String
-    ): LocalInsertResult {
+    ): SendMessageResult {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return LocalInsertResult.Rejected(ChatErrors.EMPTY)
-        if (trimmed.length > ChatErrors.MAX_LENGTH) return LocalInsertResult.Rejected(ChatErrors.TOO_LONG)
-
-        val product = productDao.getProductEntityById(productId)
-            ?: return LocalInsertResult.Rejected(ChatErrors.PRODUCT_NOT_FOUND)
-        if (buyerId == product.sellerId) return LocalInsertResult.Rejected(ChatErrors.OWN_PRODUCT)
-        if (senderId != buyerId && senderId != product.sellerId) {
-            return LocalInsertResult.Rejected(ChatErrors.NOT_PARTICIPANT)
-        }
-
-        val id = messageDao.insert(
-            MessageEntity(productId = productId, buyerId = buyerId, senderId = senderId, text = trimmed)
-        )
-        return LocalInsertResult.Saved(id, trimmed)
+        validateMessage(productId, buyerId, senderId, trimmed)?.let { return it }
+        messageDao.insert(MessageEntity(productId = productId, buyerId = buyerId, senderId = senderId, text = trimmed))
+        return SendMessageResult.Success
     }
-}
 
-sealed class LocalInsertResult {
-    data class Saved(val localId: Long, val text: String) : LocalInsertResult()
-    data class Rejected(val message: String) : LocalInsertResult()
+    internal suspend fun validateMessage(
+        productId: Int, buyerId: Long, senderId: Long, trimmed: String
+    ): SendMessageResult.Error? {
+        if (trimmed.isEmpty()) return SendMessageResult.Error(ChatErrors.EMPTY)
+        if (trimmed.length > ChatErrors.MAX_LENGTH) return SendMessageResult.Error(ChatErrors.TOO_LONG)
+        val product = productDao.getProductEntityById(productId)
+            ?: return SendMessageResult.Error(ChatErrors.PRODUCT_NOT_FOUND)
+        if (buyerId == product.sellerId) return SendMessageResult.Error(ChatErrors.OWN_PRODUCT)
+        if (senderId != buyerId && senderId != product.sellerId) return SendMessageResult.Error(ChatErrors.NOT_PARTICIPANT)
+        return null
+    }
 }

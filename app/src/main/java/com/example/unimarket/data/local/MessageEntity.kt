@@ -37,7 +37,8 @@ import com.example.unimarket.data.model.Message
         // Mengambil isi satu percakapan secara berurutan
         Index(value = ["productId", "buyerId", "timestamp"]),
         Index(value = ["buyerId"]),
-        Index(value = ["senderId"])
+        Index(value = ["senderId"]),
+        Index(value = ["remoteId"], unique = true)
     ]
 )
 data class MessageEntity(
@@ -47,7 +48,8 @@ data class MessageEntity(
     val buyerId: Long,
     val senderId: Long,
     val text: String,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val remoteId: Long? = null
 ) {
     fun toMessage(): Message = Message(
         id = id,

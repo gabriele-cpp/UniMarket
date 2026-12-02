@@ -86,15 +86,8 @@ class ChatViewModel @Inject constructor(
     private val _inputState = MutableStateFlow(ChatInputState())
     val inputState: StateFlow<ChatInputState> = _inputState.asStateFlow()
 
-    /**
-     * Mendengarkan pesan baru secara realtime. Dipanggil oleh layar hanya selama layar
-     * terlihat (lihat ChatScreen), sehingga koneksi ke Supabase tertutup saat user keluar
-     * dari chat atau aplikasi masuk background.
-     */
-    suspend fun listenForNewMessages() {
-        messageRepository.realtimeUpdates(productId)
-            .catch { e -> ErrorMessages.log(e) }
-            .collect { }
+    suspend fun whileConversationVisible() {
+        messageRepository.whileConversationVisible(productId, buyerId)
     }
 
     fun onDraftChange(value: String) {
@@ -118,7 +111,10 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 when (val result = messageRepository.sendMessage(productId, buyerId, senderId, input.draft)) {
-                    is SendMessageResult.Success -> _inputState.value = ChatInputState()
+                    is SendMessageResult.Success -> _inputState.update { current ->
+                        if (current.draft == input.draft) ChatInputState()
+                        else current.copy(isSending = false, error = null)
+                    }
                     is SendMessageResult.Error -> _inputState.update { it.copy(isSending = false, error = result.message) }
                 }
             } catch (e: Exception) {

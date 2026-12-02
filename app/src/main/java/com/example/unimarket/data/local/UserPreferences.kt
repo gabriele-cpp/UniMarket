@@ -20,6 +20,13 @@ class UserPreferences(context: Context) {
                 .remove(LEGACY_USER_NAME)
                 .apply()
         }
+        if (prefs.contains(KEY_LAST_READ_CHAT)) {
+            val edit = prefs.edit()
+            getLoggedInUserId()?.let { id ->
+                edit.putLong("${KEY_LAST_READ_CHAT}_$id", prefs.getLong(KEY_LAST_READ_CHAT, 0L))
+            }
+            edit.remove(KEY_LAST_READ_CHAT).apply()
+        }
     }
 
     /** null jika belum login. */
@@ -33,28 +40,37 @@ class UserPreferences(context: Context) {
     fun getAccessToken(): String? =
         prefs.getString(KEY_ACCESS_TOKEN, null)
 
-    fun setAccessToken(token: String?) {
-        prefs.edit().putString(KEY_ACCESS_TOKEN, token).apply()
-    }
+    fun getRefreshToken(): String? = prefs.getString(KEY_REFRESH_TOKEN, null)
 
     fun getUserUuid(): String? =
         prefs.getString(KEY_USER_UUID, null)
 
-    fun setUserUuid(uuid: String?) {
-        prefs.edit().putString(KEY_USER_UUID, uuid).apply()
+    @Synchronized
+    fun saveAuthenticatedSession(userId: Long, uuid: String?, access: String?, refresh: String?) {
+        prefs.edit().putLong(KEY_LOGGED_IN_USER_ID, userId).putString(KEY_USER_UUID, uuid)
+            .putString(KEY_ACCESS_TOKEN, access).putString(KEY_REFRESH_TOKEN, refresh).apply()
     }
 
-    fun getLastReadChatTimestamp(): Long =
-        prefs.getLong(KEY_LAST_READ_CHAT, 0L)
-
-    fun setLastReadChatTimestamp(timestamp: Long) {
-        prefs.edit().putLong(KEY_LAST_READ_CHAT, timestamp).apply()
+    @Synchronized
+    fun rotateTokens(previous: String, access: String, refresh: String): Boolean {
+        if (getRefreshToken() != previous) return false
+        prefs.edit().putString(KEY_ACCESS_TOKEN, access).putString(KEY_REFRESH_TOKEN, refresh).apply()
+        return true
     }
 
+    fun getLastReadChatTimestamp(userId: Long): Long =
+        prefs.getLong("${KEY_LAST_READ_CHAT}_$userId", 0L)
+
+    fun setLastReadChatTimestamp(userId: Long, timestamp: Long) {
+        prefs.edit().putLong("${KEY_LAST_READ_CHAT}_$userId", timestamp).apply()
+    }
+
+    @Synchronized
     fun clearSession() {
         prefs.edit()
             .remove(KEY_LOGGED_IN_USER_ID)
             .remove(KEY_ACCESS_TOKEN)
+            .remove(KEY_REFRESH_TOKEN)
             .remove(KEY_USER_UUID)
             .remove(KEY_LAST_READ_CHAT)
             .apply()
@@ -63,6 +79,7 @@ class UserPreferences(context: Context) {
     companion object {
         private const val KEY_LOGGED_IN_USER_ID = "logged_in_user_id"
         private const val KEY_ACCESS_TOKEN = "access_token"
+        private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_USER_UUID = "user_uuid"
         private const val KEY_LAST_READ_CHAT = "last_read_chat"
         private const val NO_USER = -1L

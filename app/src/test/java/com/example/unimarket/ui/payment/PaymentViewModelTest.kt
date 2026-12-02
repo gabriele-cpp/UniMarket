@@ -11,6 +11,7 @@ import com.example.unimarket.testutil.MainDispatcherRule
 import com.example.unimarket.testutil.product
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,6 +99,18 @@ class PaymentViewModelTest {
 
         vm.onMessageShown()
         assertNull(vm.uiState.value.message)
+    }
+
+    @Test
+    fun `gagal pada pengecekan ulang menampilkan error dan mengakhiri loading`() = runTest {
+        val (vm, payments) = setup(openWebView = true)
+        vm.checkStatus()
+        runCurrent()
+        payments.serverError = PaymentErrors.NETWORK
+        advanceTimeBy(1_500)
+        runCurrent()
+        assertEquals(PaymentErrors.NETWORK, vm.uiState.value.message)
+        assertFalse(vm.uiState.value.isChecking)
     }
 
     @Test

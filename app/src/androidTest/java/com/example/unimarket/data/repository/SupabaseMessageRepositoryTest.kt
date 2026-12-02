@@ -1,6 +1,9 @@
 package com.example.unimarket.data.repository
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import android.content.ContextWrapper
+import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
 import com.example.unimarket.data.local.MessageEntity
 import com.example.unimarket.data.local.UniMarketDatabase
 import com.example.unimarket.data.local.UserPreferences
@@ -19,7 +22,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import okhttp3.RequestBody
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -32,9 +34,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 /**
- * Regresi bug "pesan terkirim dua kali": pesan yang dikirim dari HP ini sudah tersimpan lokal
- * (jam HP), lalu versi server (jam server) datang lagi lewat respons REST / sinkronisasi.
- * Keduanya harus digabung menjadi satu pesan, walaupun jam HP dan server berbeda jauh.
+ * Respons REST dan sinkronisasi inbox harus menampilkan satu baris per ID pesan server.
  *
  * Memakai Room in-memory dan SupabaseApi palsu, jadi tidak menyentuh Supabase sungguhan.
  */
@@ -46,7 +46,9 @@ class SupabaseMessageRepositoryTest {
     private lateinit var scope: CoroutineScope
     private lateinit var repository: SupabaseMessageRepository
     private lateinit var seed: Seed
+    private lateinit var prefs: UserPreferences
     private var productId = 0
+    private var migrationDatabaseName: String? = null
 
     @Before
     fun setUp() = runBlocking {
@@ -54,7 +56,17 @@ class SupabaseMessageRepositoryTest {
         seed = db.seedBasics()
         productId = db.insertProduct(seed.sellerId, "Kalkulator")
         api = FakeSupabaseApi()
+        val isolated = object : ContextWrapper(targetContext) {
+            override fun getSharedPreferences(name: String, mode: Int) =
+                baseContext.getSharedPreferences("chat_repository_test_$name", mode)
+        }
+        prefs = UserPreferences(isolated)
+        prefs.setLoggedInUserId(seed.buyerId)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        bindRepository()
+    }
+
+    private fun bindRepository() {
         repository = SupabaseMessageRepository(
             supabaseApi = api,
             messageDao = db.messageDao(),
@@ -62,7 +74,7 @@ class SupabaseMessageRepositoryTest {
             userDao = db.userDao(),
             coroutineScope = scope,
             context = targetContext,
-            userPreferences = UserPreferences(targetContext),
+            userPreferences = prefs,
             realtime = null
         )
     }
@@ -70,14 +82,12 @@ class SupabaseMessageRepositoryTest {
     @After
     fun tearDown() {
         scope.cancel()
+        prefs.clearSession()
         db.close()
+        migrationDatabaseName?.let { targetContext.deleteDatabase(it) }
     }
 
     private suspend fun localMessages() = db.messageDao().getMessages(productId, seed.buyerId).first()
-
-    /** Menunggu sinkronisasi latar (getConversations) sampai [done] terpenuhi. */
-    private suspend fun awaitLocal(done: (List<MessageEntity>) -> Boolean): List<MessageEntity> =
-        withTimeout(5_000) { db.messageDao().getMessages(productId, seed.buyerId).first(done) }
 
     @Test
     fun ownMessage_withServerClockFarAhead_isStoredOnce_withServerTime() = runBlocking {
@@ -96,10 +106,7 @@ class SupabaseMessageRepositoryTest {
         api.serverClockOffsetMs = 10 * 60 * 1000L
         repository.sendMessage(productId, seed.buyerId, seed.buyerId, "p")
 
-        // Membuka daftar chat memicu sinkronisasi penuh dari server.
-        repository.getConversations(seed.buyerId)
-        api.awaitGetMessagesCalls(1)
-        Thread.sleep(300)
+        repository.syncInbox()
 
         assertEquals(1, localMessages().size)
     }
@@ -110,8 +117,8 @@ class SupabaseMessageRepositoryTest {
         // Sinkronisasi berjalan saat request kirim pesan belum selesai (kondisi balapan
         // yang sama dengan event realtime yang tiba sebelum respons REST).
         api.beforeInsertReturns = {
-            repository.getConversations(seed.buyerId)
-            awaitLocal { list -> list.singleOrNull()?.timestamp == api.lastCreatedAtMillis }
+            repository.syncInbox()
+            assertEquals(api.lastCreatedAtMillis, localMessages().single().timestamp)
         }
 
         repository.sendMessage(productId, seed.buyerId, seed.buyerId, "p")
@@ -123,6 +130,7 @@ class SupabaseMessageRepositoryTest {
 
     @Test
     fun sameTextSentTwice_keepsBothMessages() = runBlocking {
+        api.fixedServerTime = 1_750_000_000_000L
         repository.sendMessage(productId, seed.buyerId, seed.buyerId, "p")
         repository.sendMessage(productId, seed.buyerId, seed.buyerId, "p")
 
@@ -130,14 +138,63 @@ class SupabaseMessageRepositoryTest {
     }
 
     @Test
+    fun firstBuyerMessageAppearsInSellerInbox_butNotUnrelatedAccount() = runBlocking {
+        api.addServerMessage("bima@kampus.ac.id", "Bima Pembeli", "Masih tersedia?")
+        prefs.setLoggedInUserId(seed.otherUserId)
+        repository.syncInbox()
+        assertEquals(emptyList<MessageEntity>(), localMessages())
+        prefs.setLoggedInUserId(seed.sellerId)
+        repository.syncInbox()
+        assertEquals("Masih tersedia?", db.messageDao().getConversations(seed.sellerId).first().single().lastMessage)
+    }
+
+    @Test
+    fun migrationFromV7_preservesMessageAndLinksItOnceWhenSynced() = runBlocking {
+        val time = 1_750_000_000_000L
+        api.fixedServerTime = time
+        val name = "chat-migration-${java.util.UUID.randomUUID()}.db"
+        migrationDatabaseName = name
+        db.close()
+        // Semua tabel selain messages mempunyai skema yang sama pada v7 dan v8.
+        db = Room.databaseBuilder(targetContext, UniMarketDatabase::class.java, name).build()
+        seed = db.seedBasics()
+        productId = db.insertProduct(seed.sellerId, "Kalkulator")
+        prefs.setLoggedInUserId(seed.buyerId)
+        db.close()
+        SQLiteDatabase.openDatabase(targetContext.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { old ->
+            old.execSQL("DROP TABLE messages")
+            old.execSQL("""
+                CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    productId INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                    buyerId INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    senderId INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    text TEXT NOT NULL, timestamp INTEGER NOT NULL)
+            """.trimIndent())
+            old.execSQL("CREATE INDEX index_messages_productId_buyerId_timestamp ON messages(productId,buyerId,timestamp)")
+            old.execSQL("CREATE INDEX index_messages_buyerId ON messages(buyerId)")
+            old.execSQL("CREATE INDEX index_messages_senderId ON messages(senderId)")
+            old.execSQL("INSERT INTO messages VALUES(41,?,?,?,?,?)",
+                arrayOf<Any>(productId, seed.buyerId, seed.sellerId, "Ya", time))
+            old.version = 7
+        }
+        db = Room.databaseBuilder(targetContext, UniMarketDatabase::class.java, name)
+            .addMigrations(UniMarketDatabase.MIGRATION_7_8).build()
+        bindRepository()
+        assertEquals(41L, localMessages().single().id)
+        assertEquals(null, localMessages().single().remoteId)
+        repeat(2) { api.addServerMessage("sari@kampus.ac.id", "Sari Penjual", "Ya") }
+        repeat(2) { repository.syncInbox() }
+        assertEquals(listOf(1L, 2L), localMessages().map { it.remoteId })
+        assertEquals(41L, localMessages().first().id)
+    }
+
+    @Test
     fun messageFromOtherSide_isSavedOnce_evenWhenSyncedTwice() = runBlocking {
         api.addServerMessage(senderEmail = "sari@kampus.ac.id", senderName = "Sari Penjual", text = "Masih ada, kak")
 
-        repository.getConversations(seed.buyerId)
-        val afterFirstSync = awaitLocal { it.isNotEmpty() }
-        repository.getConversations(seed.buyerId)
-        api.awaitGetMessagesCalls(2)
-        Thread.sleep(300)
+        repository.syncInbox()
+        val afterFirstSync = localMessages()
+        repository.syncInbox()
 
         assertEquals(1, afterFirstSync.size)
         assertEquals(listOf("Masih ada, kak"), localMessages().map { it.text })
@@ -145,13 +202,26 @@ class SupabaseMessageRepositoryTest {
     }
 
     @Test
-    fun serverFailure_keepsLocalMessage() = runBlocking {
+    fun serverFailure_keepsFailedMessageOutOfInbox_andRetrySucceeds() = runBlocking {
         api.failInsert = true
 
         val result = repository.sendMessage(productId, seed.buyerId, seed.buyerId, "halo")
 
-        assertEquals(SendMessageResult.Success, result)
+        assertEquals(SendMessageResult.Error(ChatErrors.UNCONFIRMED), result)
+        assertEquals(emptyList<MessageEntity>(), localMessages())
+        api.failInsert = false
+        assertEquals(SendMessageResult.Success, repository.sendMessage(productId, seed.buyerId, seed.buyerId, "halo"))
         assertEquals(listOf("halo"), localMessages().map { it.text })
+    }
+
+    @Test
+    fun lostResponse_isUnconfirmed_thenInboxRecoversServerMessage() = runBlocking {
+        api.beforeInsertReturns = { throw IOException("Respons terputus setelah transaksi tersimpan") }
+        assertEquals(SendMessageResult.Error(ChatErrors.UNCONFIRMED),
+            repository.sendMessage(productId, seed.buyerId, seed.buyerId, "Halo"))
+        repository.syncInbox()
+        assertEquals(listOf("Halo"), localMessages().map { it.text })
+        assertEquals(1, api.insertCalls)
     }
 
     @Test
@@ -166,22 +236,18 @@ class SupabaseMessageRepositoryTest {
     private inner class FakeSupabaseApi : SupabaseApi {
         private val serverMessages = mutableListOf<SupabaseMessageDto>()
         var serverClockOffsetMs = 0L
+        var fixedServerTime: Long? = null
         var failInsert = false
         var insertCalls = 0
         var lastCreatedAtMillis = 0L
         var beforeInsertReturns: (suspend () -> Unit)? = null
-        @Volatile private var getMessagesCalls = 0
 
         fun addServerMessage(senderEmail: String, senderName: String, text: String) {
             serverMessages += dto(senderEmail, senderName, text)
         }
 
-        suspend fun awaitGetMessagesCalls(count: Int) = withTimeout(5_000) {
-            while (getMessagesCalls < count) kotlinx.coroutines.delay(20)
-        }
-
         private fun dto(senderEmail: String, senderName: String, text: String): SupabaseMessageDto {
-            val createdAt = System.currentTimeMillis() + serverClockOffsetMs
+            val createdAt = fixedServerTime ?: (System.currentTimeMillis() + serverClockOffsetMs)
             lastCreatedAtMillis = createdAt
             return SupabaseMessageDto(
                 id = serverMessages.size + 1L,
@@ -197,8 +263,17 @@ class SupabaseMessageRepositoryTest {
             )
         }
 
-        override suspend fun getMessages(productIdFilter: String?): List<SupabaseMessageDto> =
-            synchronized(serverMessages) { serverMessages.toList() }.also { getMessagesCalls++ }
+        override suspend fun getMessages(
+            productIdFilter: String?, participantFilter: String?, offset: Int, limit: Int
+        ): List<SupabaseMessageDto> = synchronized(serverMessages) {
+            serverMessages.filter { message ->
+                val buyerMatch = participantFilter?.contains(message.buyer_email) == true
+                val ownedIds = participantFilter?.substringAfter("product_id.in.(", "")
+                    ?.substringBefore(')')?.split(',').orEmpty()
+                (productIdFilter == null || productIdFilter == "eq.${message.product_id}") &&
+                    (buyerMatch || message.product_id.toString() in ownedIds)
+            }.drop(offset).take(limit)
+        }
 
         override suspend fun insertMessage(message: SupabaseMessageDto, prefer: String): List<SupabaseMessageDto> {
             insertCalls++
@@ -213,12 +288,12 @@ class SupabaseMessageRepositoryTest {
         override suspend fun login(request: SupabaseLoginRequest): SupabaseAuthResponse = unused()
         override suspend fun getProfile(idFilter: String): List<SupabaseProfileDto> = unused()
         override suspend fun updateProfile(idFilter: String, body: SupabaseUpdateProfileRequest, prefer: String): List<SupabaseProfileDto> = unused()
-        override suspend fun getProducts(categoryFilter: String?): List<SupabaseProductDto> = unused()
+        override suspend fun getProducts(categoryFilter: String?, beforeId: String?, limit: Int): List<SupabaseProductDto> = unused()
         override suspend fun searchProducts(orFilter: String): List<SupabaseProductDto> = unused()
         override suspend fun getProductById(idFilter: String): List<SupabaseProductDto> = unused()
         override suspend fun insertProduct(product: SupabaseProductDto, prefer: String): List<SupabaseProductDto> = unused()
-        override suspend fun updateProduct(idFilter: String, body: Map<String, Any>, prefer: String): List<SupabaseProductDto> = unused()
-        override suspend fun deleteProduct(idFilter: String) = unused()
+        override suspend fun updateProduct(idFilter: String, body: RequestBody, prefer: String, sellerFilter: String?): List<SupabaseProductDto> = unused()
+        override suspend fun deleteProduct(idFilter: String, sellerFilter: String, prefer: String): List<SupabaseProductDto> = unused()
         override suspend fun uploadImage(path: String, imageBytes: RequestBody, upsert: String): SupabaseStorageUploadResponse = unused()
 
         private fun unused(): Nothing = throw UnsupportedOperationException("Tidak dipakai di test chat")

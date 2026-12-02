@@ -58,8 +58,10 @@ interface ProductRepository {
     /** Menandai barang telah laku terjual (dipanggil saat pembayaran lunas). */
     suspend fun markProductSold(productId: Int): Unit = Unit
 
-    /** Mengurangi stok barang setelah pembelian, otomatis mengubah status menjadi TERJUAL jika stok habis. */
-    suspend fun reduceStock(productId: Int, quantity: Int): Unit = Unit
+    /** Mengirim stok Room setelah pembayaran dikonfirmasi. */
+    suspend fun settleStock(productId: Int, markPaid: suspend () -> Boolean) {
+        markPaid()
+    }
 }
 
 /** Hasil operasi yang hanya boleh dilakukan pemilik barang. */

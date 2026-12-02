@@ -8,6 +8,8 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 
+class ImageReadException(cause: Exception) : IOException("Foto tidak bisa disimpan", cause)
+
 /**
  * Penyimpanan foto barang. URI dari photo picker hanya berlaku sementara, jadi foto
  * disalin ke penyimpanan internal aplikasi dan path file-nya yang disimpan di database.
@@ -34,7 +36,7 @@ class InternalImageStorage(private val context: Context) : ImageStorage {
 
     override suspend fun importImage(sourceUri: String): String = withContext(Dispatchers.IO) {
         if (!imagesDir.exists() && !imagesDir.mkdirs()) {
-            throw IOException("Folder foto tidak bisa dibuat")
+            throw ImageReadException(IOException("Folder foto tidak bisa dibuat"))
         }
         val target = File(imagesDir, "${UUID.randomUUID()}.jpg")
         try {
@@ -46,7 +48,7 @@ class InternalImageStorage(private val context: Context) : ImageStorage {
             target.absolutePath
         } catch (e: Exception) {
             target.delete() // jangan tinggalkan file setengah jadi
-            throw if (e is IOException) e else IOException("Gagal menyalin foto", e)
+            throw ImageReadException(e)
         }
     }
 

@@ -17,13 +17,16 @@ import com.example.unimarket.ui.util.NotificationHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -46,16 +49,7 @@ class SupabaseMessageRepository(
 
     private val offlineRepo = OfflineMessageRepository(messageDao, productDao, userPreferences)
     private val saveMutex = Mutex()
-
-    /** Pesan dari HP ini yang sedang dikirim dan belum dicocokkan dengan versi server. Dijaga [saveMutex]. */
-    private val pendingSends = mutableListOf<PendingSend>()
-
-    private data class PendingSend(
-        val productId: Int,
-        val senderEmail: String,
-        val text: String,
-        val localId: Long
-    )
+    @Volatile private var visibleConversation: Pair<Int, String>? = null
 
     override fun getMessages(productId: Int, buyerId: Long): Flow<List<Message>> {
         // Ambil pesan terbaru dari Supabase di background
@@ -76,30 +70,36 @@ class SupabaseMessageRepository(
     override fun observeUnreadCount(userId: Long): Flow<Int> =
         offlineRepo.observeUnreadCount(userId)
 
-    override fun markMessagesAsRead() {
-        offlineRepo.markMessagesAsRead()
+    override fun markMessagesAsRead(userId: Long, throughTimestamp: Long) {
+        offlineRepo.markMessagesAsRead(userId, throughTimestamp)
     }
 
     override suspend fun syncInbox() = syncMessages(productId = null)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun realtimeInboxUpdates(): Flow<Unit> {
         val realtimeClient = realtime ?: return emptyFlow()
         return flow {
             val userId = userPreferences.getLoggedInUserId() ?: return@flow
             val email = userDao.getUserById(userId)?.email?.takeIf { it.isNotBlank() } ?: return@flow
-            realtimeClient.inboxMessageInserts(email).collect { event ->
-                when (event) {
-                    is RealtimeMessageEvent.Subscribed -> syncMessages(productId = null)
-                    is RealtimeMessageEvent.Inserted -> if (
-                        event.message.buyer_email == email || event.message.sender_email == email
-                    ) {
-                        saveMutex.withLock {
-                            saveRemoteMessage(event.message, currentUserEmail = email, notify = true)
+            // Rejoin and catch up when a product is first cached or changes owner.
+            // Ordinary stock/price updates do not change this projection.
+            emitAll(productDao.observeInboxProducts().distinctUntilChanged().flatMapLatest { products ->
+                val owned = products.filter { it.sellerId == userId }.map { it.id }
+                realtimeClient.inboxMessageInserts(email, owned).map { event ->
+                    when (event) {
+                        RealtimeMessageEvent.Subscribed -> syncMessages(productId = null)
+                        is RealtimeMessageEvent.Inserted -> try {
+                            saveForParticipant(event.message, userId, email)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            android.util.Log.e("SupabaseMessage", "Gagal menyimpan pesan realtime", e)
+                            Unit
                         }
                     }
                 }
-                emit(Unit)
-            }
+            })
         }.flowOn(Dispatchers.IO)
     }
 
@@ -108,88 +108,97 @@ class SupabaseMessageRepository(
         buyerId: Long,
         senderId: Long,
         text: String
-    ): SendMessageResult {
-        // 1. Validasi & simpan lokal terlebih dahulu agar UI responsif instan
-        val local = when (val result = offlineRepo.insertLocalMessage(productId, buyerId, senderId, text)) {
-            is LocalInsertResult.Rejected -> return SendMessageResult.Error(result.message)
-            is LocalInsertResult.Saved -> result
+    ): SendMessageResult = withContext(Dispatchers.IO) {
+        val trimmed = text.trim()
+        if (userPreferences.getLoggedInUserId() != senderId) {
+            return@withContext SendMessageResult.Error(ChatErrors.NOT_PARTICIPANT)
         }
-
-        // 2. Kirim ke Supabase
-        withContext(Dispatchers.IO) {
-            val buyer = userDao.getUserById(buyerId)
-            val sender = userDao.getUserById(senderId)
-            if (buyer == null || sender == null) return@withContext
-
-            // Catat dulu sebelum mengirim: event realtime untuk pesan ini bisa tiba sebelum
-            // respons REST, dan harus dikenali sebagai pesan yang sudah ada di layar.
-            val pending = PendingSend(productId, sender.email, local.text, local.localId)
-            saveMutex.withLock { pendingSends += pending }
-            try {
-                val dto = SupabaseMessageDto(
-                    product_id = productId,
-                    buyer_email = buyer.email,
-                    sender_email = sender.email,
-                    buyer_name = buyer.name,
-                    sender_name = sender.name,
-                    text = local.text
-                )
-                val saved = supabaseApi.insertMessage(dto).firstOrNull()
-                if (saved != null) {
-                    saveMutex.withLock { saveRemoteMessage(saved, currentUserEmail = null, notify = false) }
-                }
-                android.util.Log.d("SupabaseMessage", "Pesan terkirim ke Supabase untuk produk $productId")
-            } catch (e: Exception) {
-                android.util.Log.e("SupabaseMessage", "Gagal kirim pesan ke Supabase: ${e.message}")
-            } finally {
-                // Jika gagal terkirim, jangan biarkan catatan ini cocok dengan pesan lain nanti.
-                withContext(NonCancellable) { saveMutex.withLock { pendingSends -= pending } }
-            }
+        offlineRepo.validateMessage(productId, buyerId, senderId, trimmed)?.let { return@withContext it }
+        val buyer = userDao.getUserById(buyerId)
+            ?: return@withContext SendMessageResult.Error(ChatErrors.NOT_PARTICIPANT)
+        val sender = userDao.getUserById(senderId)
+            ?: return@withContext SendMessageResult.Error(ChatErrors.NOT_PARTICIPANT)
+        val outgoing = SupabaseMessageDto(
+            product_id = productId, buyer_email = buyer.email, sender_email = sender.email,
+            buyer_name = buyer.name, sender_name = sender.name, text = trimmed
+        )
+        val saved = try {
+            supabaseApi.insertMessage(outgoing).singleOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.io.IOException) {
+            return@withContext SendMessageResult.Error(ChatErrors.UNCONFIRMED)
+        } catch (e: retrofit2.HttpException) {
+            val reason = if (e.code() >= 500 || e.code() == 408) ChatErrors.UNCONFIRMED else ChatErrors.SEND_FAILED
+            return@withContext SendMessageResult.Error(reason)
         }
-        return SendMessageResult.Success
+        if (saved?.id == null) return@withContext SendMessageResult.Error(ChatErrors.UNCONFIRMED)
+        // Respons REST dan Realtime bisa tiba dalam urutan apa pun, keduanya merujuk ID server yang sama.
+        try {
+            saveMutex.withLock { saveRemoteMessage(saved, currentUserEmail = null, notify = false) }
+        } catch (e: android.database.sqlite.SQLiteException) {
+            // Server sudah mengonfirmasi; sinkronisasi berikutnya dapat mengisi cache kembali.
+            android.util.Log.e("SupabaseMessage", "Gagal menyimpan pesan terkonfirmasi ke Room", e)
+        }
+        SendMessageResult.Success
     }
 
-    override fun realtimeUpdates(productId: Int): Flow<Unit> {
-        val client = realtime ?: return emptyFlow()
-        var isFirstSubscription = true
-        return client.messageInserts(productId).map<RealtimeMessageEvent, Unit> { event ->
-            when (event) {
-                is RealtimeMessageEvent.Subscribed -> {
-                    // Saat layar dibuka, getMessages() sudah sinkron. Setelah tersambung ulang
-                    // (mis. sinyal sempat hilang), ambil pesan yang terlewat selama terputus.
-                    if (!isFirstSubscription) syncMessages(productId)
-                    isFirstSubscription = false
-                }
-                is RealtimeMessageEvent.Inserted -> try {
-                    saveMutex.withLock {
-                        // Layar chat sedang terbuka, jadi tidak perlu notifikasi.
-                        saveRemoteMessage(event.message, currentUserEmail = null, notify = false)
-                    }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    android.util.Log.e("SupabaseMessage", "Gagal simpan pesan realtime: ${e.message}")
-                }
-            }
-        }.flowOn(Dispatchers.IO)
+    override suspend fun whileConversationVisible(productId: Int, buyerId: Long) {
+        val email = userDao.getUserById(buyerId)?.email ?: return
+        val conversation = productId to email
+        visibleConversation = conversation
+        try {
+            awaitCancellation()
+        } finally {
+            if (visibleConversation === conversation) visibleConversation = null
+        }
     }
 
     private suspend fun syncMessages(productId: Int?) {
         try {
             val filter = if (productId != null) "eq.$productId" else null
-            val currentUserId = userPreferences.getLoggedInUserId()
-            val currentUserEmail = currentUserId?.let { userDao.getUserById(it)?.email }
+            val currentUserId = userPreferences.getLoggedInUserId() ?: return
+            val currentUserEmail = userDao.getUserById(currentUserId)?.email
                 ?.takeIf { it.isNotBlank() } ?: return
-            val participantFilter = "(buyer_email.eq.$currentUserEmail,sender_email.eq.$currentUserEmail)"
-            val remoteMessages = supabaseApi.getMessages(filter, participantFilter)
-
-            saveMutex.withLock {
-                for (dto in remoteMessages) {
-                    saveRemoteMessage(dto, currentUserEmail, notify = true)
+            val owned = productDao.observeInboxProducts().first()
+                .filter { it.sellerId == currentUserId && (productId == null || productId == it.id) }
+                .map { it.id }
+            // Quote PostgREST logical-filter values, including punctuation in email addresses.
+            val quotedEmail = currentUserEmail.replace("\\", "\\\\").replace("\"", "\\\"")
+            val batches = owned.chunked(100).ifEmpty { listOf(emptyList()) }
+            for ((index, ids) in batches.withIndex()) {
+                val terms = buildList {
+                    if (index == 0) add("buyer_email.eq.\"$quotedEmail\"")
+                    if (ids.isNotEmpty()) add("product_id.in.(${ids.joinToString(",")})")
                 }
+                val participantFilter = terms.joinToString(",", "(", ")")
+                var offset = 0
+                do {
+                    if (userPreferences.getLoggedInUserId() != currentUserId) return
+                    val page = supabaseApi.getMessages(filter, participantFilter, offset, 100)
+                    if (page.isEmpty()) break
+                    val cached = messageDao.existingRemoteIds(page.mapNotNull { it.id }).toHashSet()
+                    for (dto in page) {
+                        if (dto.id !in cached) saveForParticipant(dto, currentUserId, currentUserEmail)
+                    }
+                    offset += page.size
+                } while (true)
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             android.util.Log.e("SupabaseMessage", "Gagal sinkron pesan: ${e.message}")
+        }
+    }
+
+    private suspend fun saveForParticipant(dto: SupabaseMessageDto, userId: Long, email: String) {
+        saveMutex.withLock {
+            if (userPreferences.getLoggedInUserId() != userId) return
+            if (!email.equals(dto.buyer_email, ignoreCase = true) &&
+                productDao.getProductEntityById(dto.product_id)?.sellerId != userId) return
+            val visible = visibleConversation
+            val inOpenConversation = visible?.first == dto.product_id &&
+                visible.second.equals(dto.buyer_email, ignoreCase = true)
+            saveRemoteMessage(dto, currentUserEmail = email, notify = !inOpenConversation)
         }
     }
 
@@ -199,57 +208,26 @@ class SupabaseMessageRepository(
      * menyimpan pesan yang sama dua kali.
      */
     private suspend fun saveRemoteMessage(dto: SupabaseMessageDto, currentUserEmail: String?, notify: Boolean) {
+        val remoteId = dto.id ?: return
+        if (messageDao.containsRemoteId(remoteId) || productDao.getProductEntityById(dto.product_id) == null) return
+
         val timestamp = parseCreatedAt(dto.created_at)
-        // Cek apakah pesan sudah ada di Room lokal
-        if (messageDao.exists(dto.product_id, dto.text, timestamp) > 0) return
-
-        // Pesan yang baru saja dikirim dari HP ini sudah tampil (tersimpan dengan jam HP).
-        // Cocokkan lewat id lokalnya, bukan jam, supaya tetap benar walau jam HP tidak akurat,
-        // lalu samakan jamnya dengan jam server alih-alih menyimpan salinan kedua.
-        val pending = pendingSends.firstOrNull {
-            it.productId == dto.product_id && it.senderEmail == dto.sender_email && it.text == dto.text
-        }
-        if (pending != null) {
-            pendingSends -= pending
-            messageDao.updateTimestamp(pending.localId, timestamp)
-            return
-        }
-
-        // Dapatkan atau buat user pembeli & pengirim lokal
         val localBuyerId = getOrCreateUserId(dto.buyer_name ?: "Pembeli", dto.buyer_email)
         val localSenderId = getOrCreateUserId(dto.sender_name ?: "Pengirim", dto.sender_email)
-
-        // Cadangan untuk pesan yang terkirim tapi belum sempat dicocokkan (mis. aplikasi
-        // ditutup sebelum respons server tiba): cari salinan lokal di sekitar jam server.
-        val localCopy = messageDao.findLocalCopy(
-            productId = dto.product_id,
-            buyerId = localBuyerId,
-            senderId = localSenderId,
-            text = dto.text,
-            from = timestamp - LOCAL_COPY_WINDOW_MS,
-            to = timestamp + LOCAL_COPY_WINDOW_MS,
-            around = timestamp
-        )
-        if (localCopy != null) {
-            messageDao.updateTimestamp(localCopy.id, timestamp)
+        val legacy = messageDao.findLegacyMessage(dto.product_id, localBuyerId, localSenderId, dto.text, timestamp)
+        if (legacy != null) {
+            messageDao.linkRemoteId(legacy, remoteId)
             return
         }
-
-        // Pastikan produk lokal ada sebelum insert foreign key
-        if (productDao.getProductEntityById(dto.product_id) == null) return
         messageDao.insert(
             MessageEntity(
-                id = 0,
-                productId = dto.product_id,
-                buyerId = localBuyerId,
-                senderId = localSenderId,
-                text = dto.text,
-                timestamp = timestamp
+                remoteId = remoteId, productId = dto.product_id, buyerId = localBuyerId,
+                senderId = localSenderId, text = dto.text, timestamp = timestamp
             )
         )
 
         // Kirim notifikasi jika pesan baru BUKAN dari user saat ini
-        if (notify && currentUserEmail != null && dto.sender_email != currentUserEmail) {
+        if (notify && currentUserEmail != null && !dto.sender_email.equals(currentUserEmail, ignoreCase = true)) {
             NotificationHelper.showChatNotification(
                 context = context,
                 senderName = dto.sender_name ?: "Seseorang",
@@ -261,16 +239,9 @@ class SupabaseMessageRepository(
     }
 
     private suspend fun getOrCreateUserId(name: String, email: String): Long {
-        val existing = userDao.getUserByEmail(email)
-        if (existing != null) return existing.id
-
-        val newUser = UserEntity(
-            name = name,
-            email = email,
-            passwordHash = "",
-            phone = ""
+        return userDao.getOrInsertUser(
+            UserEntity(name = name, email = email.trim().lowercase(), passwordHash = "", phone = "")
         )
-        return userDao.upsertUser(newUser)
     }
 
     private fun parseCreatedAt(dateStr: String?): Long {
@@ -288,8 +259,4 @@ class SupabaseMessageRepository(
         }
     }
 
-    private companion object {
-        /** Selisih maksimal jam HP dan jam server saat mencocokkan pesan kiriman sendiri. */
-        const val LOCAL_COPY_WINDOW_MS = 5 * 60 * 1000L
-    }
 }

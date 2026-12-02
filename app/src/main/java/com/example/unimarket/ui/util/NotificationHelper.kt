@@ -103,7 +103,7 @@ object NotificationHelper {
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("EXTRA_NAVIGATE_TO", "orders")
+            putExtra("EXTRA_NAVIGATE_TO", "my_items")
         }
 
         val requestCode = (System.currentTimeMillis() % 100000).toInt()

@@ -31,11 +31,9 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Realtime hanya selama layar terlihat (STARTED): putus saat keluar chat / app di background,
-    // tersambung lagi saat kembali. Menghemat kuota Realtime Supabase.
-    LaunchedEffect(lifecycleOwner) {
+    LaunchedEffect(lifecycleOwner, viewModel) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            viewModel.listenForNewMessages()
+            viewModel.whileConversationVisible()
         }
     }
 

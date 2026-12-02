@@ -18,7 +18,7 @@ import com.example.unimarket.ui.util.formatRupiah
 import com.example.unimarket.ui.util.parsePrice
 import com.example.unimarket.ui.util.ErrorMessages
 import com.example.unimarket.ui.util.rethrowIfCancellation
-import java.io.IOException
+import com.example.unimarket.data.local.ImageReadException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -255,7 +255,7 @@ class PostViewModel @Inject constructor(
                     }
                 }
                 _uiState.update { it.copy(isSaving = false, showSuccess = true, showValidationErrors = false) }
-            } catch (e: IOException) {
+            } catch (e: ImageReadException) {
                 // Foto dari galeri gagal disalin ke penyimpanan internal.
                 ErrorMessages.log(e)
                 _uiState.update { it.copy(isSaving = false, errorMessage = ErrorMessages.IMAGE_FAILED) }

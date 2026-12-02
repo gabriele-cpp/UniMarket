@@ -22,35 +22,24 @@ interface MessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: MessageEntity): Long
 
-    @Query("SELECT COUNT(*) FROM messages WHERE productId = :productId AND text = :text AND timestamp = :timestamp")
-    suspend fun exists(productId: Int, text: String, timestamp: Long): Int
+    @Query("SELECT EXISTS(SELECT 1 FROM messages WHERE remoteId = :remoteId)")
+    suspend fun containsRemoteId(remoteId: Long): Boolean
 
-    /**
-     * Mencari salinan lokal dari pesan yang dikirim dari perangkat ini. Salinan itu disimpan
-     * dengan jam HP, sedangkan versi Supabase memakai jam server, jadi dicocokkan dengan
-     * rentang waktu [from]..[to] dan diambil yang paling dekat dengan [around].
-     */
-    @Query(
-        """
-        SELECT * FROM messages
-        WHERE productId = :productId AND buyerId = :buyerId AND senderId = :senderId
-          AND text = :text AND timestamp BETWEEN :from AND :to
-        ORDER BY ABS(timestamp - :around) ASC
-        LIMIT 1
-        """
-    )
-    suspend fun findLocalCopy(
-        productId: Int,
-        buyerId: Long,
-        senderId: Long,
-        text: String,
-        from: Long,
-        to: Long,
-        around: Long
-    ): MessageEntity?
+    @Query("SELECT remoteId FROM messages WHERE remoteId IS NOT NULL AND remoteId IN (:ids)")
+    suspend fun existingRemoteIds(ids: List<Long>): List<Long>
 
-    @Query("UPDATE messages SET timestamp = :timestamp WHERE id = :id")
-    suspend fun updateTimestamp(id: Long, timestamp: Long)
+    // Pesan sebelum versi 8 belum menyimpan ID dari server.
+    @Query("""
+        SELECT id FROM messages WHERE remoteId IS NULL AND productId = :productId
+          AND buyerId = :buyerId AND senderId = :senderId AND text = :text AND timestamp = :timestamp
+        ORDER BY id LIMIT 1
+    """)
+    suspend fun findLegacyMessage(
+        productId: Int, buyerId: Long, senderId: Long, text: String, timestamp: Long
+    ): Long?
+
+    @Query("UPDATE messages SET remoteId = :remoteId WHERE id = :id AND remoteId IS NULL")
+    suspend fun linkRemoteId(id: Long, remoteId: Long)
 
     /**
      * Daftar percakapan di mana [userId] adalah pembeli ATAU penjual barang.

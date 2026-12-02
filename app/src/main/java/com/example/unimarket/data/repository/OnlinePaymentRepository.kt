@@ -34,6 +34,7 @@ class OnlinePaymentRepository(
             ?: return PaymentResult.Error(PaymentErrors.PRODUCT_NOT_FOUND)
         PurchaseRules.blockReason(product, buyerId)?.let { return PaymentResult.Error(it) }
 
+        if (quantity <= 0) return PaymentResult.Error("Jumlah pembelian minimal satu")
         if (product.stock < quantity) {
             return PaymentResult.Error("Jumlah melebihi stok yang tersedia (${product.stock})")
         }
@@ -41,7 +42,11 @@ class OnlinePaymentRepository(
         val buyer = userDao.getUserById(buyerId)
         val now = clock()
         val orderId = generateOrderId(productId, now)
-        val totalAmount = product.price * quantity
+        val totalAmount = try {
+            Math.multiplyExact(product.price, quantity.toLong())
+        } catch (_: ArithmeticException) {
+            return PaymentResult.Error("Total pembayaran terlalu besar")
+        }
         val itemTitle = if (quantity > 1) "${product.title} ($quantity pcs)" else product.title
 
         orderDao.insert(
@@ -98,10 +103,10 @@ class OnlinePaymentRepository(
         when (val newStatus = mapMidtransStatus(response.transactionStatus) ?: order.status) {
             order.status -> Unit
             OrderStatus.PAID -> {
-                orderDao.markPaid(orderId, order.productId)
-                productRepository?.reduceStock(order.productId, order.quantity)
+                if (productRepository == null) orderDao.markPaid(order)
+                else productRepository.settleStock(order.productId) { orderDao.markPaid(order) }
             }
-            else -> orderDao.updateStatus(orderId, newStatus)
+            else -> orderDao.finishPendingOrder(orderId, newStatus)
         }
         return loadOrder(orderId)
     }
