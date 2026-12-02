@@ -82,7 +82,10 @@ class SupabaseProductRepository(
 
                     // Kaitkan ke seller lokal atau buatkan record seller jika belum ada
                     val sellerName = dto.seller.trim().ifEmpty { "Penjual" }
-                    val sellerId = getOrCreateSellerId(sellerName)
+                    // Produk milik akun yang sedang login harus memakai ID Room akun itu.
+                    // Jika memakai akun sintetis berbasis nama, query inbox penjual tidak
+                    // mengenali pesan meski pesan dan notifikasinya sudah tersimpan.
+                    val sellerId = getOrCreateSellerId(sellerName, dto.seller_id)
 
                     val productStatus = if (dto.status?.equals("TERJUAL", ignoreCase = true) == true || (dto.stock != null && dto.stock <= 0)) {
                         ProductStatus.TERJUAL
@@ -136,7 +139,13 @@ class SupabaseProductRepository(
         }
     }
 
-    private suspend fun getOrCreateSellerId(sellerName: String): Long {
+    private suspend fun getOrCreateSellerId(sellerName: String, sellerUuid: String?): Long {
+        val currentUserId = userPreferences.getLoggedInUserId()
+        val currentUserUuid = userPreferences.getUserUuid()
+        if (currentUserId != null && !sellerUuid.isNullOrBlank() && sellerUuid == currentUserUuid) {
+            return currentUserId
+        }
+
         val existing = userDao.getUserByName(sellerName)
         if (existing != null) return existing.id
 
