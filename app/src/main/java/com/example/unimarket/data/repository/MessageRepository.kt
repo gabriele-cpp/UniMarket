@@ -18,6 +18,11 @@ interface MessageRepository {
 
     fun markMessagesAsRead()
 
+    suspend fun syncInbox() = Unit
+
+    /** Realtime inbox listener, active while the app is in foreground. */
+    fun realtimeInboxUpdates(): Flow<Unit> = emptyFlow()
+
     /**
      * Mendengarkan pesan baru untuk barang [productId] secara realtime dan menyimpannya ke
      * database lokal (UI ikut ter-update lewat [getMessages]). Hanya aktif selama Flow

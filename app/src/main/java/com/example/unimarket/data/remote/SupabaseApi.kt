@@ -76,7 +76,8 @@ interface SupabaseApi {
 
     @GET("rest/v1/messages?order=created_at.asc")
     suspend fun getMessages(
-        @Query("product_id") productIdFilter: String? = null
+        @Query("product_id") productIdFilter: String? = null,
+        @Query("or") participantFilter: String? = null
     ): List<SupabaseMessageDto>
 
     @POST("rest/v1/messages")

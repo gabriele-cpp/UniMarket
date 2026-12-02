@@ -20,6 +20,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -75,6 +78,29 @@ class SupabaseMessageRepository(
 
     override fun markMessagesAsRead() {
         offlineRepo.markMessagesAsRead()
+    }
+
+    override suspend fun syncInbox() = syncMessages(productId = null)
+
+    override fun realtimeInboxUpdates(): Flow<Unit> {
+        val realtimeClient = realtime ?: return emptyFlow()
+        return flow {
+            val userId = userPreferences.getLoggedInUserId() ?: return@flow
+            val email = userDao.getUserById(userId)?.email?.takeIf { it.isNotBlank() } ?: return@flow
+            realtimeClient.inboxMessageInserts(email).collect { event ->
+                when (event) {
+                    is RealtimeMessageEvent.Subscribed -> syncMessages(productId = null)
+                    is RealtimeMessageEvent.Inserted -> if (
+                        event.message.buyer_email == email || event.message.sender_email == email
+                    ) {
+                        saveMutex.withLock {
+                            saveRemoteMessage(event.message, currentUserEmail = email, notify = true)
+                        }
+                    }
+                }
+                emit(Unit)
+            }
+        }.flowOn(Dispatchers.IO)
     }
 
     override suspend fun sendMessage(
@@ -150,13 +176,11 @@ class SupabaseMessageRepository(
     private suspend fun syncMessages(productId: Int?) {
         try {
             val filter = if (productId != null) "eq.$productId" else null
-            val remoteMessages = supabaseApi.getMessages(filter)
-
             val currentUserId = userPreferences.getLoggedInUserId()
-            var currentUserEmail: String? = null
-            if (currentUserId != null) {
-                currentUserEmail = userDao.getUserById(currentUserId)?.email
-            }
+            val currentUserEmail = currentUserId?.let { userDao.getUserById(it)?.email }
+                ?.takeIf { it.isNotBlank() } ?: return
+            val participantFilter = "(buyer_email.eq.$currentUserEmail,sender_email.eq.$currentUserEmail)"
+            val remoteMessages = supabaseApi.getMessages(filter, participantFilter)
 
             saveMutex.withLock {
                 for (dto in remoteMessages) {

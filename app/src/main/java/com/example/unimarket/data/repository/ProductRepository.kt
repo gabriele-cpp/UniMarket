@@ -5,6 +5,7 @@ import com.example.unimarket.data.model.ProductInput
 import com.example.unimarket.data.model.ProductSort
 import com.example.unimarket.data.model.ProductStatus
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Sumber data barang. Implementasi utama: OfflineProductRepository (Room).
@@ -50,6 +51,9 @@ interface ProductRepository {
 
     /** Memaksa sinkronisasi katalog produk dari server/Supabase. */
     suspend fun refresh(): Unit = Unit
+
+    /** Emits whenever the backend catalog changes and Room should be refreshed. */
+    fun realtimeUpdates(): Flow<Unit> = emptyFlow()
 
     /** Menandai barang telah laku terjual (dipanggil saat pembayaran lunas). */
     suspend fun markProductSold(productId: Int): Unit = Unit

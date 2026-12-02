@@ -15,6 +15,7 @@ import com.example.unimarket.data.model.ProductSort
 import com.example.unimarket.data.model.ProductStatus
 import com.example.unimarket.data.remote.SupabaseApi
 import com.example.unimarket.data.remote.SupabaseProductDto
+import com.example.unimarket.data.remote.SupabaseRealtime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +30,7 @@ import java.util.UUID
 
 class SupabaseProductRepository(
     private val supabaseApi: SupabaseApi,
+    private val realtime: SupabaseRealtime,
     private val productDao: ProductDao,
     private val categoryDao: CategoryDao,
     private val userDao: UserDao,
@@ -67,7 +69,7 @@ class SupabaseProductRepository(
         if (!syncMutex.tryLock()) return
         try {
             val remoteProducts = supabaseApi.getProducts()
-            if (remoteProducts.isNotEmpty()) {
+            run {
                 val entities = remoteProducts.map { dto ->
                     val rawPrice = dto.price.filter { it.isDigit() }.toLongOrNull() ?: 0L
                     val catId = when (dto.category) {
@@ -121,7 +123,10 @@ class SupabaseProductRepository(
                     }
                 }
 
-                productDao.upsertAll(entities)
+                val remoteIds = entities.map { it.id }.filter { it > 0 }
+                if (remoteIds.isEmpty()) productDao.deleteAllProducts()
+                else productDao.deleteProductsMissingFromRemote(remoteIds)
+                if (entities.isNotEmpty()) productDao.upsertAll(entities)
                 lastSyncTimestamp = System.currentTimeMillis()
             }
         } catch (e: Exception) {
@@ -293,6 +298,8 @@ class SupabaseProductRepository(
     override suspend fun refresh() {
         syncWithSupabase(force = true)
     }
+
+    override fun realtimeUpdates(): Flow<Unit> = realtime.productChanges()
 
     override suspend fun reduceStock(productId: Int, quantity: Int) {
         withContext(Dispatchers.IO) {

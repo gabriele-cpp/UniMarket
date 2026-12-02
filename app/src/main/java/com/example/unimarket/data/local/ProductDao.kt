@@ -91,6 +91,12 @@ interface ProductDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(products: List<ProductEntity>)
 
+    @Query("DELETE FROM products WHERE id NOT IN (:remoteIds)")
+    suspend fun deleteProductsMissingFromRemote(remoteIds: List<Int>)
+
+    @Query("DELETE FROM products")
+    suspend fun deleteAllProducts()
+
     @Update
     suspend fun updateProduct(product: ProductEntity)
 

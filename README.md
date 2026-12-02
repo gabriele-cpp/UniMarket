@@ -5,6 +5,10 @@ Aplikasi Android marketplace barang bekas antarmahasiswa. Dibangun dengan Kotlin
 - Panduan dan laporan testing: [TESTING.md](TESTING.md)
 - Unit test: `./gradlew testDebugUnitTest` (juga dijalankan GitHub Actions)
 
+### Pesan dan katalog realtime
+
+Ketika aplikasi terbuka, pesan baru dan perubahan katalog disinkronkan melalui Supabase Realtime. Jalankan [supabase/enable_realtime.sql](supabase/enable_realtime.sql) sekali melalui Supabase Dashboard → SQL Editor agar tabel `messages` dan `products` masuk publication `supabase_realtime`. Pastikan kebijakan RLS membatasi pesan pada buyer/sender terkait dan mengizinkan katalog sesuai kebutuhan aplikasi.
+
 ## Pembayaran (Midtrans Sandbox)
 
 Pembeli dapat membayar barang lewat **Midtrans Snap** dalam mode **Sandbox** (uji coba, tanpa uang sungguhan).

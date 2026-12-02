@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -90,19 +92,26 @@ private fun BottomBarItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Box {
+        Box(
+            modifier = Modifier.size(28.dp).semantics {
+                contentDescription = if (showBadge) "$label, ada pesan belum dibaca" else label
+            }
+        ) {
             Icon(
                 imageVector = icon,
-                contentDescription = label,
-                tint = if (isActive) Color.Black else Color.Gray
+                contentDescription = null,
+                tint = if (isActive) Color.Black else Color.Gray,
+                modifier = Modifier.align(Alignment.Center)
             )
             if (showBadge) {
                 Box(
                     modifier = Modifier
-                        .size(9.dp)
+                        .size(10.dp)
+                        .border(1.5.dp, Color.White, CircleShape)
                         .clip(CircleShape)
-                        .background(Color.Red)
+                        .background(Color(0xFFE53935))
                         .align(Alignment.TopEnd)
+                        .offset(x = 2.dp, y = (-2).dp)
                 )
             }
         }

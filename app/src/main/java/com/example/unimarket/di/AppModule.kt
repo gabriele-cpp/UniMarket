@@ -117,6 +117,7 @@ object RepositoryModule {
     fun provideProductRepository(
         @ApplicationContext context: Context,
         supabaseApi: SupabaseApi,
+        realtime: SupabaseRealtime,
         productDao: ProductDao,
         categoryDao: CategoryDao,
         userDao: UserDao,
@@ -124,6 +125,7 @@ object RepositoryModule {
         @ApplicationScope scope: CoroutineScope
     ): ProductRepository = SupabaseProductRepository(
         supabaseApi = supabaseApi,
+        realtime = realtime,
         productDao = productDao,
         categoryDao = categoryDao,
         userDao = userDao,
